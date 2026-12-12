@@ -17,7 +17,20 @@
 
 ## 截图
 
-> 待补充（运行后截一张首页，一张作答结果页）
+粘贴材料，选题量、难度和题型：
+
+![首页](docs/home.png)
+
+提交后自动判分。简答题可以先对照参考答案自查，也可以点按钮让 AI 批改，按正确 / 部分正确 / 错误计分：
+
+![批改结果](docs/result.png)
+
+<details>
+<summary>查看答题界面（单选题和简答题混出）</summary>
+
+![答题界面](docs/quiz.png)
+
+</details>
 
 ## 快速开始
 
@@ -82,6 +95,7 @@ doc2quiz/
 │   ├── test_app.py     # 界面流程（Streamlit AppTest）
 │   ├── fake_api.py     # 测试用：不联网的假模型客户端、样例题
 │   └── pdf_helpers.py  # 测试用：现场生成 PDF、模仿上传文件
+├── docs/               # README 用的截图
 ├── .streamlit/config.toml
 ├── requirements.txt
 ├── .env.example
