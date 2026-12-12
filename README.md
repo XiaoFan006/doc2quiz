@@ -2,6 +2,8 @@
 
 把学习材料（课件、笔记、文章）变成**带解析的题目**（单选题、简答题），答完自动判分。
 
+**在线体验：<https://doc2quiz-hrcqu9uuj8nnk6c3wklfng.streamlit.app>**
+
 一个练手兼作品集的小项目：Python + Streamlit + DeepSeek（OpenAI 兼容接口）。
 
 ## 功能
@@ -135,7 +137,7 @@ DeepSeek 提供 OpenAI 兼容接口，只需要改 `base_url`，以后换供应�
 - [ ] 支持网页链接输入
 - [ ] 生成后让模型自检答案，标记可疑题目
 - [ ] 支持判断题、多选题
-- [ ] 部署到 Streamlit Community Cloud
+- [x] 部署到 Streamlit Community Cloud
 
 ## License
 
