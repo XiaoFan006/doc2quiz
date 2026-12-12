@@ -37,7 +37,7 @@
 需要 Python 3.10+。
 
 ```bash
-git clone https://github.com/<你的用户名>/doc2quiz.git
+git clone https://github.com/XiaoFan006/doc2quiz.git
 cd doc2quiz
 
 python -m venv .venv
