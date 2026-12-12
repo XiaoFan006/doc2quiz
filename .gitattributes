@@ -1,0 +1,2 @@
+# .bat 必须是 Windows 换行（CRLF），LF 会让 if 块失效
+*.bat text eol=crlf
