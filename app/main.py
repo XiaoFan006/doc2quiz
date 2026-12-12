@@ -50,7 +50,7 @@ def make_api_client():
     return make_client(
         api_key,
         get_secret("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-        get_secret("DEEPSEEK_MODEL", "deepseek-chat"),
+        get_secret("DEEPSEEK_MODEL", "deepseek-flash"),
     )
 
 
