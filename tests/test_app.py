@@ -200,7 +200,7 @@ def test_grading_failure_keeps_button_for_retry(app, monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
 
     def boom(*args, **kwargs):
-        raise RuntimeError("network down")
+        raise RuntimeError("Error code: 503 - All upstream accounts are rate limited, please retry later")
 
     monkeypatch.setattr(quiz, "make_client", boom)
 
@@ -209,7 +209,7 @@ def test_grading_failure_keeps_button_for_retry(app, monkeypatch):
     next(b for b in at.button if b.label == GRADE_BUTTON).click().run()
 
     assert not at.exception
-    assert any("批改失败" in w.value for w in at.warning)
+    assert any("简答题自动批改失败" in w.value and "模型服务暂时繁忙" in w.value for w in at.warning)
     assert at.metric[0].value == "1 / 1"
     assert has_grade_button(at)  # 失败后按钮留着，可以重试
 
@@ -251,4 +251,5 @@ def test_unanswered_short_answer_is_not_sent_for_grading(app, monkeypatch):
     assert calls == []
     assert not has_grade_button(at)
     assert any("没有作答" in w.value for w in at.warning)
+    assert any("写下答案再提交" in info.value for info in at.info)  # 说明为什么没有批改按钮
     assert at.metric[0].value == "0 / 1"  # 没作答按错误计

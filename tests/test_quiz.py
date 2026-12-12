@@ -12,6 +12,7 @@ from quiz import (
     Usage,
     build_prompt,
     check_material,
+    describe_error,
     extract_json,
     grade_short_answers,
     parse_questions,
@@ -259,6 +260,34 @@ def test_streaming_two_questions_parsed_in_order():
 
     assert [q.question for q in found] == ["Q1", "Q2"]
     assert [q.answer for q in found] == [0, 2]
+
+
+# ---------- 报错提示 ----------
+
+
+def test_describe_error_rate_limit():
+    # 中转接口实际返回过的报错
+    exc = RuntimeError("Error code: 503 - All upstream accounts are rate limited, please retry later")
+    assert "繁忙" in describe_error(exc)
+
+
+def test_describe_error_by_status_code():
+    class HttpError(Exception):
+        def __init__(self, status: int) -> None:
+            super().__init__("something went wrong")
+            self.status_code = status
+
+    assert "API Key" in describe_error(HttpError(401))
+    assert "额度不足" in describe_error(HttpError(402))
+    assert "繁忙" in describe_error(HttpError(429))
+
+
+def test_describe_error_network():
+    assert "连不上" in describe_error(ConnectionError("Connection error."))
+
+
+def test_describe_error_keeps_unknown_message():
+    assert describe_error(ValueError("模型返回的内容不是合法 JSON")) == "模型返回的内容不是合法 JSON"
 
 
 # ---------- 输入质量检查 ----------

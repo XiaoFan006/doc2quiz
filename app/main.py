@@ -16,6 +16,7 @@ from quiz import (
     Question,
     Usage,
     check_material,
+    describe_error,
     grade_short_answers,
     is_graded,
     make_client,
@@ -103,7 +104,10 @@ def grade_in_session(questions: list[Question], answers: list, indexes: list[int
                 client, model_name, [(questions[i], str(answers[i])) for i in indexes], usage=usage
             )
     except Exception as exc:  # 网络、额度、解析失败都统一提示，避免页面崩溃
-        st.warning(f"简答题自动批改失败（{exc}），请对照参考答案自查。")
+        st.warning(
+            f"简答题自动批改失败：{describe_error(exc)}。"
+            "可以稍后再点一次「AI 批改简答题」，或先对照参考答案自查。"
+        )
         return {}
 
     add_usage(usage)
@@ -186,7 +190,9 @@ def render_quiz(questions: list[Question]) -> None:
 
     # 简答题默认不批改：先给出参考答案让用户自查，想批改再点按钮（会多一次模型调用）
     pending = pending_indexes(questions, answers, grades)
-    if pending and st.button("AI 批改简答题", help="把已作答的简答题交给模型批改，会多一次模型调用。"):
+    short_total = sum(1 for q in questions if q.kind == "short")
+    short_answered = sum(1 for i, q in enumerate(questions) if q.kind == "short" and str(answers[i]).strip())
+    if pending and st.button("AI 批改简答题", type="primary", help="把已作答的简答题交给模型批改，会多一次模型调用。"):
         grades.update(grade_in_session(questions, answers, pending))
         pending = pending_indexes(questions, answers, grades)
         if not pending:
@@ -199,6 +205,9 @@ def render_quiz(questions: list[Question]) -> None:
         st.warning(f"还有 {unanswered} 道题没有作答，未作答按错误计算。")
     if pending:
         st.info("简答题还没批改，未计入得分。可以对照下面的参考答案自查，或点「AI 批改简答题」。")
+    elif short_total and not short_answered:
+        # 一道简答题都没写：不说明的话，用户会奇怪为什么没有批改按钮
+        st.info("简答题还没有写答案。在上方文本框里写下答案再提交，就会出现「AI 批改简答题」按钮。")
     st.metric("得分", f"{format_score(score)} / {total}" if total else "—")
 
     grade_usage = st.session_state.get("grade_usage")
@@ -354,7 +363,7 @@ if generate_clicked:
                 st.warning(f"只生成了 {len(collected)} 道题就中断了。")
                 st.session_state.questions = collected
                 st.session_state.submitted = False
-            st.error(f"生成失败：{exc}")
+            st.error(f"生成失败：{describe_error(exc)}")
 
 questions = st.session_state.get("questions")
 if questions:

@@ -337,6 +337,22 @@ def score_quiz(
     return score, total, unanswered, ungraded
 
 
+def describe_error(exc: Exception) -> str:
+    """把常见的模型接口报错翻译成看得懂的中文；认不出的原样返回。"""
+    status = getattr(exc, "status_code", None)
+    text = str(exc)
+
+    if status in (401, 403) or "Authentication" in text:
+        return "API Key 无效或已过期，请检查 .env 里的配置"
+    if status == 402 or "Insufficient Balance" in text:
+        return "API 额度不足，请到服务商后台充值"
+    if status in (429, 500, 502, 503, 504) or "rate limit" in text.lower():
+        return "模型服务暂时繁忙（接口被限流），请稍等一会儿再试"
+    if "timed out" in text.lower() or "connection" in text.lower():
+        return "连不上模型接口，请检查网络或接口地址"
+    return text
+
+
 def make_client(api_key: str, base_url: str, model: str) -> tuple[OpenAI, str]:
     """创建 DeepSeek 客户端。DeepSeek 兼容 OpenAI 接口，只换 base_url 即可。"""
     return OpenAI(api_key=api_key, base_url=base_url), model
