@@ -1,4 +1,4 @@
-"""doc2quiz：把一段学习材料变成带答案解析的单选题。"""
+"""doc2quiz：把一段学习材料变成带解析的题目（单选题、简答题）。"""
 
 from __future__ import annotations
 
@@ -10,10 +10,16 @@ from dotenv import load_dotenv
 from quiz import (
     DIFFICULTY_LABELS,
     MAX_CHARS,
+    QUESTION_TYPE_LABELS,
+    VERDICT_LABELS,
+    Grade,
     Question,
     Usage,
     check_material,
+    grade_short_answers,
+    is_graded,
     make_client,
+    score_quiz,
     stream_questions,
     truncate_text,
 )
@@ -35,8 +41,24 @@ def get_secret(name: str, default: str = "") -> str:
         return default
 
 
+def make_api_client():
+    """返回 (client, model)；没有配置 Key 时返回 None。"""
+    api_key = get_secret("DEEPSEEK_API_KEY")
+    if not api_key:
+        return None
+    return make_client(
+        api_key,
+        get_secret("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+        get_secret("DEEPSEEK_MODEL", "deepseek-chat"),
+    )
+
+
+def add_usage(usage: Usage) -> None:
+    st.session_state["total_tokens"] = st.session_state.get("total_tokens", 0) + usage.total_tokens
+
+
 def reset_session() -> None:
-    for key in ("questions", "submitted", "score", "usage"):
+    for key in ("questions", "submitted", "usage", "grade_usage", "answers", "grades"):
         st.session_state.pop(key, None)
 
 
@@ -52,6 +74,77 @@ def apply_pending_clear() -> None:
         st.session_state.pop("pasted_text", None)
 
 
+def pending_indexes(
+    questions: list[Question], answers: list, grades: dict[int, Grade]
+) -> list[int]:
+    """已作答、但还没有有效批改结果的简答题下标。"""
+    return [
+        i
+        for i, q in enumerate(questions)
+        if q.kind == "short" and str(answers[i]).strip() and not is_graded(grades, i)
+    ]
+
+
+def grade_in_session(questions: list[Question], answers: list, indexes: list[int]) -> dict[int, Grade]:
+    """批改 indexes 指定的简答题，返回 {题目下标: 批改结果}。
+
+    批改不了（没配 Key、网络失败等）时给出提示并返回空字典，
+    这些题保持「未批改」，不计入得分，按钮会留着让用户重试。
+    """
+    try:
+        conn = make_api_client()
+        if conn is None:
+            st.warning("没有配置 API Key，没法批改简答题，请对照参考答案自查。")
+            return {}
+        client, model_name = conn
+        usage = Usage()
+        with st.spinner("正在批改简答题……"):
+            found = grade_short_answers(
+                client, model_name, [(questions[i], str(answers[i])) for i in indexes], usage=usage
+            )
+    except Exception as exc:  # 网络、额度、解析失败都统一提示，避免页面崩溃
+        st.warning(f"简答题自动批改失败（{exc}），请对照参考答案自查。")
+        return {}
+
+    add_usage(usage)
+    st.session_state.grade_usage = usage
+    return dict(zip(indexes, found))
+
+
+def format_score(value: float) -> str:
+    """整数就不带小数点，带半分的保留一位。"""
+    return str(int(value)) if value.is_integer() else f"{value:.1f}"
+
+
+def render_choice_review(i: int, q: Question, chosen) -> None:
+    correct = chosen == q.answer
+    with st.expander(f"第 {i} 题 · {'✅ 正确' if correct else '❌ 错误'}"):
+        st.markdown(f"**题目**：{q.question}")
+        for idx, opt in enumerate(q.options):
+            mark = "✅" if idx == q.answer else ("❌" if idx == chosen else "　")
+            st.markdown(f"{mark} {chr(65 + idx)}. {opt}")
+        st.info(f"解析：{q.explanation or '（模型未提供解析）'}")
+
+
+def render_short_review(i: int, q: Question, answer: str, grade: Grade | None) -> None:
+    if not answer.strip():
+        verdict = "unanswered"
+    elif grade is None:
+        verdict = "ungraded"
+    else:
+        verdict = grade.verdict
+
+    # 简答题的批改结果默认展开：没批改时要对照参考答案自查，批改后要看批改意见
+    with st.expander(f"第 {i} 题 · {VERDICT_LABELS[verdict]}", expanded=True):
+        st.markdown(f"**题目**：{q.question}")
+        st.markdown(f"**你的答案**：{answer.strip() or '（未作答）'}")
+        st.markdown(f"**参考答案**：{q.reference_answer}")
+        if grade is not None and grade.feedback:
+            st.info(f"批改意见：{grade.feedback}")
+        elif q.explanation:
+            st.info(f"解析：{q.explanation}")
+
+
 def render_quiz(questions: list[Question]) -> None:
     """渲染答题表单与判分结果。"""
     st.divider()
@@ -59,42 +152,68 @@ def render_quiz(questions: list[Question]) -> None:
         answers = []
         for i, q in enumerate(questions, start=1):
             st.markdown(f"**{i}. {q.question}**")
-            choice = st.radio(
-                "选项",
-                options=range(len(q.options)),
-                format_func=lambda idx, opts=q.options: f"{chr(65 + idx)}. {opts[idx]}",
-                index=None,
-                key=f"q_{i}",
-                label_visibility="collapsed",
-            )
-            answers.append(choice)
+            if q.kind == "short":
+                answers.append(
+                    st.text_area("你的答案", key=f"short_{i}", height=110, placeholder="用自己的话写出要点……")
+                )
+            else:
+                answers.append(
+                    st.radio(
+                        "选项",
+                        options=range(len(q.options)),
+                        format_func=lambda idx, opts=q.options: f"{chr(65 + idx)}. {opts[idx]}",
+                        index=None,
+                        key=f"choice_{i}",
+                        label_visibility="collapsed",
+                    )
+                )
             st.write("")
         submitted = st.form_submit_button("提交答案")
 
     if submitted:
-        unanswered = sum(1 for a in answers if a is None)
-        score = sum(1 for q, a in zip(questions, answers) if a == q.answer)
         st.session_state.submitted = True
-        st.session_state.score = (score, len(questions), unanswered)
+        st.session_state.answers = answers
+        # 重新提交后旧的批改结果作废，要重新批改
+        st.session_state.grades = {}
+        st.session_state.pop("grade_usage", None)
 
-    if st.session_state.get("submitted"):
-        score, total, unanswered = st.session_state.score
-        if unanswered:
-            st.warning(f"还有 {unanswered} 道题没有作答，未作答按错误计算。")
-        st.metric("得分", f"{score} / {total}")
+    if not st.session_state.get("submitted"):
+        return
 
-        for i, q in enumerate(questions, start=1):
-            chosen = answers[i - 1]
-            with st.expander(f"第 {i} 题 · {'✅ 正确' if chosen == q.answer else '❌ 错误'}"):
-                st.markdown(f"**题目**：{q.question}")
-                for idx, opt in enumerate(q.options):
-                    mark = "✅" if idx == q.answer else ("❌" if idx == chosen else "　")
-                    st.markdown(f"{mark} {chr(65 + idx)}. {opt}")
-                st.info(f"解析：{q.explanation or '（模型未提供解析）'}")
+    # 判分用的是提交那一刻的答案快照，之后改动表单里的选项不影响这次结果
+    answers = st.session_state.answers
+    grades = st.session_state.grades
+
+    # 简答题默认不批改：先给出参考答案让用户自查，想批改再点按钮（会多一次模型调用）
+    pending = pending_indexes(questions, answers, grades)
+    if pending and st.button("AI 批改简答题", help="把已作答的简答题交给模型批改，会多一次模型调用。"):
+        grades.update(grade_in_session(questions, answers, pending))
+        pending = pending_indexes(questions, answers, grades)
+        if not pending:
+            # 按钮在批改之前就已经画出来了，重画一次它才会消失
+            st.rerun()
+
+    score, total, unanswered, _ = score_quiz(questions, answers, grades)
+
+    if unanswered:
+        st.warning(f"还有 {unanswered} 道题没有作答，未作答按错误计算。")
+    if pending:
+        st.info("简答题还没批改，未计入得分。可以对照下面的参考答案自查，或点「AI 批改简答题」。")
+    st.metric("得分", f"{format_score(score)} / {total}" if total else "—")
+
+    grade_usage = st.session_state.get("grade_usage")
+    if grade_usage is not None:
+        st.caption(f"本次批改消耗：{grade_usage}")
+
+    for i, q in enumerate(questions, start=1):
+        if q.kind == "short":
+            render_short_review(i, q, str(answers[i - 1]), grades.get(i - 1))
+        else:
+            render_choice_review(i, q, answers[i - 1])
 
 
 st.title("📝 doc2quiz")
-st.caption("把课件、笔记或文章变成带解析的单选题")
+st.caption("把课件、笔记或文章变成带解析的题目")
 
 with st.sidebar:
     st.header("设置")
@@ -104,6 +223,13 @@ with st.sidebar:
         options=list(DIFFICULTY_LABELS),
         format_func=lambda k: DIFFICULTY_LABELS[k],
         index=1,
+    )
+    question_type = st.radio(
+        "题型",
+        options=list(QUESTION_TYPE_LABELS),
+        format_func=lambda k: QUESTION_TYPE_LABELS[k],
+        index=0,
+        help="简答题需要自己写答案。提交后先给出参考答案，想批改可以再点按钮（会多一次模型调用）。",
     )
     st.divider()
     st.caption(f"材料最多读取前 {MAX_CHARS} 个字符")
@@ -176,14 +302,12 @@ if generate_clicked and material_issue:
     generate_clicked = False
     material_issue = None
 
-api_key = get_secret("DEEPSEEK_API_KEY")
-base_url = get_secret("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
-model = get_secret("DEEPSEEK_MODEL", "deepseek-chat")
-
 if generate_clicked:
-    if not api_key:
+    conn = make_api_client()
+    if conn is None:
         st.error("没有找到 DEEPSEEK_API_KEY。请复制 .env.example 为 .env 并填入你的 Key。")
     else:
+        client, model_name = conn
         st.divider()
         status = st.status("正在生成题目……", expanded=False)
         progress = st.progress(0.0, text=f"已生成 0 / {num_questions} 道题")
@@ -191,9 +315,14 @@ if generate_clicked:
         usage = Usage()
 
         try:
-            client, model_name = make_client(api_key, base_url, model)
             for question in stream_questions(
-                client, model_name, preview, num_questions, difficulty, usage=usage
+                client,
+                model_name,
+                preview,
+                num_questions,
+                difficulty,
+                question_type=question_type,
+                usage=usage,
             ):
                 collected.append(question)
                 progress.progress(
@@ -202,10 +331,12 @@ if generate_clicked:
                 )
                 # 每出来一道就渲染一道，用户不用干等
                 with status.container():
-                    st.markdown(f"**{len(collected)}. {question.question}**")
+                    kind = "简答" if question.kind == "short" else "单选"
+                    st.markdown(f"**{len(collected)}. [{kind}] {question.question}**")
                     for idx, opt in enumerate(question.options):
                         st.markdown(f"　{chr(65 + idx)}. {opt}")
 
+            add_usage(usage)
             progress.empty()
             status.update(
                 label=f"生成完成，共 {len(collected)} 道题 · 本次消耗 {usage.total_tokens} token",
@@ -213,9 +344,7 @@ if generate_clicked:
             )
             st.session_state.questions = collected
             st.session_state.usage = usage
-            st.session_state["total_tokens"] = st.session_state.get("total_tokens", 0) + usage.total_tokens
             st.session_state.submitted = False
-            st.session_state.pop("score", None)
             # 重新渲染一次，把上面预览区换成正式答题表单
             st.rerun()
         except Exception as exc:  # 网络、额度、解析失败都统一提示，避免界面崩溃

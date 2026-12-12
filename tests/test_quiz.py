@@ -3,15 +3,19 @@
 import json
 
 import pytest
+from fake_api import FakeClient, choice_question, short_question
 
 from quiz import (
+    Grade,
     JsonObjectScanner,
     Question,
     Usage,
     build_prompt,
     check_material,
     extract_json,
+    grade_short_answers,
     parse_questions,
+    score_quiz,
     truncate_text,
 )
 
@@ -24,6 +28,7 @@ def scan(raw: str, step: int = 1) -> list[str]:
         out.extend(scanner.feed(raw[i : i + step]))
     return out
 
+
 VALID = {
     "questions": [
         {
@@ -33,6 +38,12 @@ VALID = {
             "explanation": "列表使用方括号。",
         }
     ]
+}
+
+SHORT_ITEM = {
+    "question": "简述基尔霍夫电流定律。",
+    "reference_answer": "流入节点的电流之和等于流出节点的电流之和。",
+    "explanation": "抓住节点。",
 }
 
 
@@ -69,6 +80,7 @@ def test_parse_valid():
     questions = parse_questions(VALID)
     assert len(questions) == 1
     assert isinstance(questions[0], Question)
+    assert questions[0].kind == "choice"
     assert questions[0].answer == 1
 
 
@@ -87,6 +99,113 @@ def test_parse_skips_bad_items():
 def test_parse_empty_raises():
     with pytest.raises(ValueError):
         parse_questions({"questions": []})
+
+
+# ---------- 题型 ----------
+
+
+def test_prompt_defaults_to_choice():
+    prompt = build_prompt("材料", 5, "hard")
+    assert "5 道单选题" in prompt and "reference_answer" not in prompt
+
+
+def test_short_prompt_asks_for_reference_answers():
+    prompt = build_prompt("材料", 3, "easy", "short")
+    assert "3 道简答题" in prompt and "reference_answer" in prompt
+
+
+def test_mixed_prompt_contains_both_formats():
+    prompt = build_prompt("材料", 4, "easy", "mixed")
+    assert "交替" in prompt and "options" in prompt and "reference_answer" in prompt
+
+
+def test_parse_short_answer_question():
+    (question,) = parse_questions({"questions": [SHORT_ITEM]})
+    assert question.kind == "short"
+    assert question.reference_answer == SHORT_ITEM["reference_answer"]
+    assert question.options == [] and question.answer is None
+
+
+def test_parse_mixed_keeps_order():
+    questions = parse_questions({"questions": [SHORT_ITEM, VALID["questions"][0], SHORT_ITEM]})
+    assert [q.kind for q in questions] == ["short", "choice", "short"]
+
+
+def test_short_question_without_reference_is_dropped():
+    with pytest.raises(ValueError):
+        parse_questions({"questions": [{"question": "没有参考答案", "explanation": "x"}]})
+
+
+def test_reference_answer_in_answer_field_is_accepted():
+    # 模型偶尔不按格式，把参考答案写进 answer 字段
+    (question,) = parse_questions({"questions": [{"question": "题目", "answer": "参考答案文本"}]})
+    assert question.kind == "short" and question.reference_answer == "参考答案文本"
+
+
+# ---------- 简答题批改 ----------
+
+GRADED = json.dumps(
+    {
+        "grades": [
+            {"verdict": "correct", "feedback": "要点齐全"},
+            {"verdict": "PARTIAL", "feedback": "漏了节点"},
+        ]
+    }
+)
+
+
+def test_grade_parses_verdicts_in_order():
+    grades = grade_short_answers(
+        FakeClient(GRADED), "test-model", [(short_question(), "甲"), (short_question(), "乙")]
+    )
+    assert [(g.verdict, g.feedback) for g in grades] == [("correct", "要点齐全"), ("partial", "漏了节点")]
+
+
+def test_grade_marks_invalid_or_missing_as_ungraded():
+    content = json.dumps({"grades": [{"verdict": "maybe"}, "不是对象"]})
+    grades = grade_short_answers(FakeClient(content), "test-model", [(short_question(), "a")] * 3)
+    assert [g.verdict for g in grades] == ["ungraded"] * 3
+
+
+def test_grade_keeps_wrong_verdict():
+    """回归：答错是 0 分，但必须是「已批改」，不能被当成未能批改。"""
+    content = json.dumps({"grades": [{"verdict": "wrong", "feedback": "答非所问"}]})
+    grades = grade_short_answers(FakeClient(content), "test-model", [(short_question(), "a")])
+    assert [(g.verdict, g.feedback) for g in grades] == [("wrong", "答非所问")]
+    assert score_quiz([short_question()], ["a"], {0: grades[0]}) == (0.0, 1, 0, 0)
+
+
+def test_grade_sends_questions_and_answers():
+    client = FakeClient('{"grades": []}')
+    grade_short_answers(client, "test-model", [(short_question(), "我写的答案")])
+    sent = client.last_messages[-1]["content"]
+    assert "流入节点的电流之和等于流出节点的电流之和。" in sent
+    assert "我写的答案" in sent
+
+
+def test_grade_records_usage():
+    usage = Usage()
+    grade_short_answers(FakeClient("{}", 300, 40), "test-model", [(short_question(), "a")], usage=usage)
+    assert usage.total_tokens == 340
+
+
+# ---------- 计分 ----------
+
+
+def test_score_mixed_quiz():
+    questions = [choice_question(), short_question(), short_question()]
+    answers = [1, "答得对", "答对一半"]
+    grades = {1: Grade("correct"), 2: Grade("partial")}
+    # 单选 1 分 + 简答 1 分 + 简答答对一半 0.5 分
+    assert score_quiz(questions, answers, grades) == (2.5, 3, 0, 0)
+
+
+def test_score_counts_unanswered_as_wrong():
+    assert score_quiz([choice_question(), short_question()], [None, ""], {}) == (0.0, 2, 2, 0)
+
+
+def test_score_excludes_ungraded_short_answers():
+    assert score_quiz([choice_question(), short_question()], [1, "答案"], {}) == (1.0, 1, 0, 1)
 
 
 def test_scanner_only_returns_complete_objects():

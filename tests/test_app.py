@@ -1,16 +1,22 @@
 """界面脚本的冒烟测试：不开浏览器，用 Streamlit 自带的 AppTest 把 main.py 跑一遍。
 
-出题要花 API 额度，所以这里最多走到「即将调用模型」之前的那一步。
+生成题目要花 API 额度，所以这里不点真正的「生成题目」，
+而是把题目直接放进会话来测答题、批改、计分；模型用假客户端代替，不联网。
 """
 
+import json
 from pathlib import Path
 
 import pytest
+from fake_api import FakeClient, choice_question, short_question
 from pdf_helpers import FakeUpload, make_pdf
 from streamlit.testing.v1 import AppTest
 
+import quiz
+
 APP = Path(__file__).resolve().parents[1] / "app" / "main.py"
 UPLOAD_MODE = "上传文件（.txt / .md / .pdf）"
+GRADE_BUTTON = "AI 批改简答题"
 
 
 @pytest.fixture
@@ -26,17 +32,60 @@ def generate_button(at: AppTest):
     return next(b for b in at.button if b.label == "生成题目")
 
 
+def show_quiz(app: AppTest, questions: list) -> AppTest:
+    """跳过生成步骤，直接把题目放进会话，用来测答题和批改界面。"""
+    at = app.run()
+    at.session_state["questions"] = questions
+    return at.run()
+
+
+def option_radios(at: AppTest):
+    return [r for r in at.radio if r.label == "选项"]
+
+
+def answer_box(at: AppTest):
+    return next(t for t in at.text_area if t.label == "你的答案")
+
+
+def submit_button(at: AppTest):
+    return next(b for b in at.button if b.label == "提交答案")
+
+
+def has_grade_button(at: AppTest) -> bool:
+    return any(b.label == GRADE_BUTTON for b in at.button)
+
+
+def use_fake_model(monkeypatch, content: str, calls: list | None = None) -> None:
+    """让界面拿到一个假的模型客户端；calls 不为空时会记下每次调用。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+
+    def make(*args, **kwargs):
+        if calls is not None:
+            calls.append(args)
+        return FakeClient(content), "test-model"
+
+    monkeypatch.setattr(quiz, "make_client", make)
+
+
+def answer_and_submit(at: AppTest, written: str) -> None:
+    """一道单选（选正确答案 B）+ 一道简答（写 written），然后提交。"""
+    option_radios(at)[0].set_value(1)
+    answer_box(at).set_value(written)
+    submit_button(at).click().run()
+
+
+# ---------- 页面与设置 ----------
+
+
 def test_page_loads_without_error(app):
     at = app.run()
     assert not at.exception
     assert source_radio(at).value == "直接粘贴文本"
 
 
-def test_switch_to_upload_mode(app):
+def test_question_type_option_defaults_to_choice(app):
     at = app.run()
-    source_radio(at).set_value(UPLOAD_MODE).run()
-    assert not at.exception
-    assert source_radio(at).value == UPLOAD_MODE
+    assert next(r for r in at.radio if r.label == "题型").value == "choice"
 
 
 def test_empty_material_does_not_call_api(app):
@@ -46,6 +95,16 @@ def test_empty_material_does_not_call_api(app):
     assert not at.exception
     assert "还没有粘贴材料" in at.warning[0].value
     assert not at.session_state.get("questions")
+
+
+# ---------- 上传文件 ----------
+
+
+def test_switch_to_upload_mode(app):
+    at = app.run()
+    source_radio(at).set_value(UPLOAD_MODE).run()
+    assert not at.exception
+    assert source_radio(at).value == UPLOAD_MODE
 
 
 def test_upload_mode_without_file_disables_generate(app):
@@ -77,3 +136,119 @@ def test_upload_broken_pdf_shows_error(app, monkeypatch):
     assert not at.exception
     assert "无法读取这个 PDF" in at.error[0].value
     assert generate_button(at).disabled
+
+
+# ---------- 答题与批改 ----------
+
+
+def test_mixed_quiz_uses_text_box_for_short_answer(app):
+    at = show_quiz(app, [choice_question(), short_question()])
+    assert not at.exception
+    assert len(option_radios(at)) == 1
+    assert answer_box(at) is not None
+
+
+def test_submit_shows_reference_answer_without_calling_model(app, monkeypatch):
+    """默认不批改：提交后只给参考答案让用户自查，不调用模型。"""
+    calls: list = []
+    use_fake_model(monkeypatch, "{}", calls)
+
+    at = show_quiz(app, [choice_question(), short_question()])
+    answer_and_submit(at, "流入等于流出")
+
+    assert not at.exception
+    assert calls == []
+    assert at.metric[0].value == "1 / 1"  # 简答题还没批改，不计入
+    assert any("还没批改" in info.value for info in at.info)
+    assert any("流入节点的电流之和等于流出节点的电流之和。" in m.value for m in at.markdown)
+
+
+def test_grade_button_grades_and_updates_score(app, monkeypatch):
+    graded = json.dumps({"grades": [{"verdict": "partial", "feedback": "漏了节点"}]})
+    calls: list = []
+    use_fake_model(monkeypatch, graded, calls)
+
+    at = show_quiz(app, [choice_question(), short_question()])
+    answer_and_submit(at, "流入等于流出")
+    assert calls == []
+
+    next(b for b in at.button if b.label == GRADE_BUTTON).click().run()
+
+    assert not at.exception
+    assert len(calls) == 1
+    assert at.metric[0].value == "1.5 / 2"
+    assert not any("还没批改" in info.value for info in at.info)
+    assert not has_grade_button(at)  # 批改完按钮消失
+    assert any("漏了节点" in info.value for info in at.info)
+
+
+def test_wrong_short_answer_scores_zero_and_counts(app, monkeypatch):
+    """回归：答错的简答题计 0 分并计入总分，不该被当成「未批改」。"""
+    graded = json.dumps({"grades": [{"verdict": "wrong", "feedback": "答非所问"}]})
+    use_fake_model(monkeypatch, graded)
+
+    at = show_quiz(app, [choice_question(), short_question()])
+    answer_and_submit(at, "随便写的")
+    next(b for b in at.button if b.label == GRADE_BUTTON).click().run()
+
+    assert not at.exception
+    assert at.metric[0].value == "1 / 2"
+    assert not any("还没批改" in info.value for info in at.info)
+
+
+def test_grading_failure_keeps_button_for_retry(app, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(quiz, "make_client", boom)
+
+    at = show_quiz(app, [choice_question(), short_question()])
+    answer_and_submit(at, "流入等于流出")
+    next(b for b in at.button if b.label == GRADE_BUTTON).click().run()
+
+    assert not at.exception
+    assert any("批改失败" in w.value for w in at.warning)
+    assert at.metric[0].value == "1 / 1"
+    assert has_grade_button(at)  # 失败后按钮留着，可以重试
+
+
+def test_resubmitting_discards_previous_grades(app, monkeypatch):
+    graded = json.dumps({"grades": [{"verdict": "correct", "feedback": "好"}]})
+    calls: list = []
+    use_fake_model(monkeypatch, graded, calls)
+
+    at = show_quiz(app, [choice_question(), short_question()])
+    answer_and_submit(at, "流入等于流出")
+    next(b for b in at.button if b.label == GRADE_BUTTON).click().run()
+    assert at.metric[0].value == "2 / 2"
+
+    answer_and_submit(at, "换了一个答案")
+    assert len(calls) == 1  # 重新提交不会自动批改
+    assert at.metric[0].value == "1 / 1"
+    assert has_grade_button(at)
+
+
+def test_choice_only_quiz_has_no_grade_button(app):
+    at = show_quiz(app, [choice_question()])
+    option_radios(at)[0].set_value(1)
+    submit_button(at).click().run()
+
+    assert not at.exception
+    assert at.metric[0].value == "1 / 1"
+    assert not has_grade_button(at)
+
+
+def test_unanswered_short_answer_is_not_sent_for_grading(app, monkeypatch):
+    calls: list = []
+    use_fake_model(monkeypatch, "{}", calls)
+
+    at = show_quiz(app, [short_question()])
+    submit_button(at).click().run()
+
+    assert not at.exception
+    assert calls == []
+    assert not has_grade_button(at)
+    assert any("没有作答" in w.value for w in at.warning)
+    assert at.metric[0].value == "0 / 1"  # 没作答按错误计
