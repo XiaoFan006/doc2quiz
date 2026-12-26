@@ -79,3 +79,15 @@ def test_read_material_pdf():
 def test_read_material_txt():
     text = read_material(FakeUpload("note.txt", "电压之和为零".encode("gbk")))
     assert text == "电压之和为零"
+
+
+def test_oversized_upload_rejected(monkeypatch):
+    monkeypatch.setattr("reader.MAX_FILE_BYTES", 10)
+    with pytest.raises(ReadError, match="超过"):
+        read_material(FakeUpload("note.txt", b"a" * 11))
+
+
+def test_pdf_page_limit_before_later_text(monkeypatch):
+    monkeypatch.setattr("reader.MAX_PDF_PAGES", 2)
+    with pytest.raises(ReadError, match="拆分"):
+        extract_pdf_text(make_pdf([[], [], ["late text"]]), max_chars=100)

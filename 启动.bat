@@ -14,13 +14,14 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
-rem Kill old process on port 8501 to avoid "Port 8501 is not available"
+rem Leave other services untouched when the port is occupied.
 set OLD_PID=
 for /f "tokens=5" %%p in ('netstat -ano ^| findstr ":8501" ^| findstr "LISTENING"') do set OLD_PID=%%p
 if defined OLD_PID (
-    echo Closing old service on port 8501 ^(PID %OLD_PID%^)...
-    taskkill /F /PID %OLD_PID% >nul 2>&1
-    ping -n 3 127.0.0.1 >nul
+    echo [ERROR] Port 8501 is already in use ^(PID %OLD_PID%^).
+    echo Close the existing service yourself, then start again.
+    pause
+    exit /b 1
 )
 
 rem Open a specific browser instead of the system default.

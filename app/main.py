@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -10,6 +11,7 @@ from dotenv import load_dotenv
 from quiz import (
     DIFFICULTY_LABELS,
     MAX_CHARS,
+    MAX_ANSWER_CHARS,
     QUESTION_TYPE_LABELS,
     VERDICT_LABELS,
     Grade,
@@ -63,6 +65,30 @@ def reset_session() -> None:
         st.session_state.pop(key, None)
 
 
+def save_questions(questions: list[Question], usage: Usage | None) -> None:
+    reset_session()
+    st.session_state["quiz_version"] = st.session_state.get("quiz_version", 0) + 1
+    st.session_state.questions = questions
+    st.session_state.submitted = False
+    if usage is not None:
+        st.session_state.usage = usage
+
+
+def read_uploaded(uploaded) -> str:
+    """只在当前用户会话中复用最近一次文件解析结果。"""
+    if not hasattr(uploaded, "getvalue"):
+        return read_material(uploaded, MAX_CHARS)
+    data = uploaded.getvalue()
+    identity = (uploaded.name, hashlib.sha256(data).hexdigest())
+    cached = st.session_state.get("material_cache")
+    if cached is not None and cached[0] == identity:
+        return cached[1]
+    uploaded.seek(0)
+    text = read_material(uploaded, MAX_CHARS)
+    st.session_state.material_cache = (identity, text)
+    return text
+
+
 def queue_clear() -> None:
     """清空按钮：标记下次 rerun 时重置界面，避免直接改 session_state 报错。"""
     st.session_state["_do_clear"] = True
@@ -73,6 +99,8 @@ def apply_pending_clear() -> None:
     if st.session_state.pop("_do_clear", False):
         reset_session()
         st.session_state.pop("pasted_text", None)
+        st.session_state.pop("material_cache", None)
+        st.session_state["upload_version"] = st.session_state.get("upload_version", 0) + 1
 
 
 def pending_indexes(
@@ -158,7 +186,7 @@ def render_quiz(questions: list[Question]) -> None:
             st.markdown(f"**{i}. {q.question}**")
             if q.kind == "short":
                 answers.append(
-                    st.text_area("你的答案", key=f"short_{i}", height=110, placeholder="用自己的话写出要点……")
+                    st.text_area("你的答案", key=f"short_{st.session_state.get('quiz_version', 0)}_{i}", height=110, max_chars=MAX_ANSWER_CHARS, placeholder="用自己的话写出要点……")
                 )
             else:
                 answers.append(
@@ -167,7 +195,7 @@ def render_quiz(questions: list[Question]) -> None:
                         options=range(len(q.options)),
                         format_func=lambda idx, opts=q.options: f"{chr(65 + idx)}. {opts[idx]}",
                         index=None,
-                        key=f"choice_{i}",
+                        key=f"choice_{st.session_state.get('quiz_version', 0)}_{i}",
                         label_visibility="collapsed",
                     )
                 )
@@ -277,11 +305,12 @@ else:
     uploaded = st.file_uploader(
         "选择文件",
         type=["txt", "md", "pdf"],
+        key=f"upload_{st.session_state.get('upload_version', 0)}",
         help="PDF 只支持文字版；扫描件、纯图片的 PDF 提取不到文字。",
     )
     if uploaded is not None:
         try:
-            text = read_material(uploaded, MAX_CHARS)
+            text = read_uploaded(uploaded)
         except ReadError as exc:
             st.error(str(exc))
         if text:
@@ -312,7 +341,11 @@ if generate_clicked and material_issue:
     material_issue = None
 
 if generate_clicked:
-    conn = make_api_client()
+    try:
+        conn = make_api_client()
+    except Exception as exc:
+        st.error(f"接口配置有误：{describe_error(exc)}")
+        st.stop()
     if conn is None:
         st.error("没有找到 DEEPSEEK_API_KEY。请复制 .env.example 为 .env 并填入你的 Key。")
     else:
@@ -351,9 +384,11 @@ if generate_clicked:
                 label=f"生成完成，共 {len(collected)} 道题 · 本次消耗 {usage.total_tokens} token",
                 state="complete",
             )
-            st.session_state.questions = collected
-            st.session_state.usage = usage
-            st.session_state.submitted = False
+            save_questions(collected, usage)
+            if len(collected) != num_questions:
+                st.session_state.generation_notice = f"请求 {num_questions} 道题，实际只获得 {len(collected)} 道有效题目，可以重新生成。"
+            elif question_type == "mixed" and len({q.kind for q in collected}) < 2:
+                st.session_state.generation_notice = "模型未按要求同时生成单选题和简答题，可以重新生成。"
             # 重新渲染一次，把上面预览区换成正式答题表单
             st.rerun()
         except Exception as exc:  # 网络、额度、解析失败都统一提示，避免界面崩溃
@@ -361,11 +396,16 @@ if generate_clicked:
             status.update(label="生成失败", state="error")
             if collected:
                 st.warning(f"只生成了 {len(collected)} 道题就中断了。")
-                st.session_state.questions = collected
-                st.session_state.submitted = False
+                add_usage(usage)
+                save_questions(collected, usage if usage.total_tokens else None)
+                if not usage.total_tokens:
+                    st.warning("连接中断，本次生成用量未知。")
             st.error(f"生成失败：{describe_error(exc)}")
 
 questions = st.session_state.get("questions")
+notice = st.session_state.pop("generation_notice", None)
+if notice:
+    st.warning(notice)
 if questions:
     usage = st.session_state.get("usage")
     if usage is not None:

@@ -74,6 +74,54 @@ def answer_and_submit(at: AppTest, written: str) -> None:
     submit_button(at).click().run()
 
 
+def test_regeneration_clears_old_answers_and_reports_shortage(app, monkeypatch):
+    use_fake_model(monkeypatch, "{}")
+    monkeypatch.setattr(quiz, "stream_questions", lambda *a, **kw: iter([short_question()]))
+    at = show_quiz(app, [short_question()])
+    answer_box(at).set_value("上一套答案")
+    submit_button(at).click().run()
+    next(t for t in at.text_area if t.label == "把你的学习材料贴在这里").set_value("对任意一个节点，任一时刻，流入节点的电流之和等于流出节点的电流之和。")
+    generate_button(at).click().run()
+    assert not at.exception
+    assert answer_box(at).value == ""
+    assert not at.session_state["submitted"]
+    assert any("实际只获得" in w.value for w in at.warning)
+
+
+def test_partial_generation_does_not_reuse_previous_usage(app, monkeypatch):
+    use_fake_model(monkeypatch, "{}")
+    def interrupted(*a, **kw):
+        yield short_question()
+        raise ConnectionError("connection closed")
+    monkeypatch.setattr(quiz, "stream_questions", interrupted)
+    at = app.run()
+    at.session_state["usage"] = quiz.Usage(999, 999)
+    next(t for t in at.text_area if t.label == "把你的学习材料贴在这里").set_value("对任意一个节点，任一时刻，流入节点的电流之和等于流出节点的电流之和。")
+    generate_button(at).click().run()
+    assert not at.exception
+    assert "usage" not in at.session_state
+    assert len(at.session_state["questions"]) == 1
+    assert any("用量未知" in w.value for w in at.warning)
+
+
+def test_uploaded_file_is_parsed_once_per_session(app, monkeypatch):
+    import io
+    calls = []
+    uploaded = io.BytesIO(b"material")
+    uploaded.name = "note.txt"
+    monkeypatch.setattr("streamlit.file_uploader", lambda *a, **kw: uploaded)
+    import reader
+    def read(*a, **kw):
+        calls.append(1)
+        return "对任意一个节点，任一时刻，流入节点的电流之和等于流出节点的电流之和。"
+    monkeypatch.setattr(reader, "read_material", read)
+    at = app.run()
+    source_radio(at).set_value(UPLOAD_MODE).run()
+    at.run()
+    assert not at.exception
+    assert len(calls) == 1
+
+
 # ---------- 页面与设置 ----------
 
 
@@ -164,7 +212,7 @@ def test_submit_shows_reference_answer_without_calling_model(app, monkeypatch):
 
 
 def test_grade_button_grades_and_updates_score(app, monkeypatch):
-    graded = json.dumps({"grades": [{"verdict": "partial", "feedback": "漏了节点"}]})
+    graded = json.dumps({"grades": [{"id": 1, "verdict": "partial", "feedback": "漏了节点"}]})
     calls: list = []
     use_fake_model(monkeypatch, graded, calls)
 
@@ -184,7 +232,7 @@ def test_grade_button_grades_and_updates_score(app, monkeypatch):
 
 def test_wrong_short_answer_scores_zero_and_counts(app, monkeypatch):
     """回归：答错的简答题计 0 分并计入总分，不该被当成「未批改」。"""
-    graded = json.dumps({"grades": [{"verdict": "wrong", "feedback": "答非所问"}]})
+    graded = json.dumps({"grades": [{"id": 1, "verdict": "wrong", "feedback": "答非所问"}]})
     use_fake_model(monkeypatch, graded)
 
     at = show_quiz(app, [choice_question(), short_question()])
@@ -215,7 +263,7 @@ def test_grading_failure_keeps_button_for_retry(app, monkeypatch):
 
 
 def test_resubmitting_discards_previous_grades(app, monkeypatch):
-    graded = json.dumps({"grades": [{"verdict": "correct", "feedback": "好"}]})
+    graded = json.dumps({"grades": [{"id": 1, "verdict": "correct", "feedback": "好"}]})
     calls: list = []
     use_fake_model(monkeypatch, graded, calls)
 

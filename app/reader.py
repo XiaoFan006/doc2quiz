@@ -8,6 +8,10 @@ import unicodedata
 
 from pypdf import PdfReader
 
+MAX_FILE_BYTES = 10 * 1024 * 1024
+MAX_PDF_PAGES = 100
+MAX_PAGE_STREAM_BYTES = 2 * 1024 * 1024
+
 
 class ReadError(ValueError):
     """材料读不出来。信息会直接展示给用户，所以要写成看得懂的中文。"""
@@ -59,9 +63,16 @@ def extract_pdf_text(data: bytes, max_chars: int | None = None) -> str:
 
     parts: list[str] = []
     total = 0
-    for page in reader.pages:
+    for page_index, page in enumerate(reader.pages):
+        if page_index >= MAX_PDF_PAGES:
+            raise ReadError(f"前 {MAX_PDF_PAGES} 页仍未读够文字，请拆分 PDF 或选择需要的章节再上传。")
         try:
+            contents = page.get_contents()
+            if contents is not None and len(contents.get_data()) > MAX_PAGE_STREAM_BYTES:
+                raise ReadError("PDF 单页内容过大，请拆分或简化后再上传。")
             parts.append(page.extract_text() or "")
+        except ReadError:
+            raise
         except Exception:
             # 单页解析失败不该拖垮整份文档，跳过这一页继续
             continue
@@ -79,6 +90,8 @@ def read_material(uploaded, max_chars: int | None = None) -> str:
     """按文件类型读取上传的材料，读不出来时抛 ReadError。"""
     name = (getattr(uploaded, "name", "") or "").lower()
     data = uploaded.read()
+    if len(data) > MAX_FILE_BYTES:
+        raise ReadError("文件超过 10 MiB，请缩小或拆分后再上传。")
     if name.endswith(".pdf") or data[:5] == b"%PDF":
         return extract_pdf_text(data, max_chars)
     return decode_text(data)

@@ -148,8 +148,8 @@ def test_reference_answer_in_answer_field_is_accepted():
 GRADED = json.dumps(
     {
         "grades": [
-            {"verdict": "correct", "feedback": "要点齐全"},
-            {"verdict": "PARTIAL", "feedback": "漏了节点"},
+            {"id": 1, "verdict": "correct", "feedback": "要点齐全"},
+            {"id": 2, "verdict": "PARTIAL", "feedback": "漏了节点"},
         ]
     }
 )
@@ -163,14 +163,14 @@ def test_grade_parses_verdicts_in_order():
 
 
 def test_grade_marks_invalid_or_missing_as_ungraded():
-    content = json.dumps({"grades": [{"verdict": "maybe"}, "不是对象"]})
+    content = json.dumps({"grades": [{"id": 1, "verdict": "maybe"}, "不是对象"]})
     grades = grade_short_answers(FakeClient(content), "test-model", [(short_question(), "a")] * 3)
     assert [g.verdict for g in grades] == ["ungraded"] * 3
 
 
 def test_grade_keeps_wrong_verdict():
     """回归：答错是 0 分，但必须是「已批改」，不能被当成未能批改。"""
-    content = json.dumps({"grades": [{"verdict": "wrong", "feedback": "答非所问"}]})
+    content = json.dumps({"grades": [{"id": 1, "verdict": "wrong", "feedback": "答非所问"}]})
     grades = grade_short_answers(FakeClient(content), "test-model", [(short_question(), "a")])
     assert [(g.verdict, g.feedback) for g in grades] == [("wrong", "答非所问")]
     assert score_quiz([short_question()], ["a"], {0: grades[0]}) == (0.0, 1, 0, 0)
@@ -334,3 +334,92 @@ def test_usage_total_and_format():
 def test_usage_defaults_to_zero():
     u = Usage()
     assert u.total_tokens == 0
+
+
+@pytest.mark.parametrize("answer", [True, 1.9, None, "A", {}, []])
+def test_choice_rejects_invalid_answer_types(answer):
+    item = dict(VALID["questions"][0], answer=answer)
+    with pytest.raises(ValueError):
+        parse_questions({"questions": [item]})
+
+
+def test_numeric_string_answer_remains_choice():
+    item = dict(VALID["questions"][0], answer="1")
+    q = parse_questions({"questions": [item]})[0]
+    assert q.kind == "choice" and q.answer == 1
+
+
+@pytest.mark.parametrize("options", [["A", "A", "C", "D"], ["A", " ", "C", "D"], "ABCD", [1, 2, 3, 4]])
+def test_choice_rejects_bad_options(options):
+    with pytest.raises(ValueError):
+        parse_questions({"questions": [dict(VALID["questions"][0], options=options)]})
+
+
+def test_grades_match_ids_when_middle_result_missing():
+    from quiz import parse_grades
+    grades = parse_grades({"grades": [
+        {"id": 3, "verdict": "wrong"},
+        {"id": 1, "verdict": "correct"},
+    ]}, 3)
+    assert [g.verdict for g in grades] == ["correct", "ungraded", "wrong"]
+
+
+def test_duplicate_or_missing_grade_ids_are_not_scored():
+    from quiz import parse_grades
+    grades = parse_grades({"grades": [
+        {"id": 1, "verdict": "correct"},
+        {"id": 1, "verdict": "wrong"},
+        {"verdict": "correct"},
+        {"id": True, "verdict": "correct"},
+    ]}, 2)
+    assert [g.verdict for g in grades] == ["ungraded", "ungraded"]
+
+
+def test_stream_filters_wrong_type_duplicates_and_excess_and_closes():
+    from types import SimpleNamespace
+    from quiz import stream_questions
+
+    class Stream:
+        closed = False
+        def __iter__(self):
+            items = [SHORT_ITEM, VALID["questions"][0], VALID["questions"][0],
+                     dict(VALID["questions"][0], question="第二题")]
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                content=json.dumps({"questions": items})))], usage=None)
+            yield SimpleNamespace(choices=[], usage=SimpleNamespace(prompt_tokens=10, completion_tokens=20))
+        def close(self):
+            self.closed = True
+
+    stream = Stream()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: stream)))
+    usage = Usage()
+    questions = list(stream_questions(client, "test", "材料", 1, "easy", usage=usage))
+    assert len(questions) == 1 and questions[0].kind == "choice"
+    assert stream.closed and usage.total_tokens == 30
+
+
+def test_stream_closes_when_connection_fails():
+    from types import SimpleNamespace
+    from quiz import stream_questions
+
+    class Stream:
+        closed = False
+        def __iter__(self):
+            raise ConnectionError("断开")
+            yield
+        def close(self):
+            self.closed = True
+
+    stream = Stream()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: stream)))
+    with pytest.raises(ConnectionError):
+        list(stream_questions(client, "test", "材料", 3, "easy"))
+    assert stream.closed
+
+
+def test_grading_rejects_oversized_answer_before_api_call():
+    from quiz import MAX_ANSWER_CHARS
+    client = FakeClient('{}')
+    with pytest.raises(ValueError, match="最多"):
+        grade_short_answers(client, "test", [(short_question(), "字" * (MAX_ANSWER_CHARS + 1))])
+    assert client.last_messages is None
