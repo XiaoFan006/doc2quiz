@@ -349,6 +349,41 @@ def test_numeric_string_answer_remains_choice():
     assert q.kind == "choice" and q.answer == 1
 
 
+@pytest.mark.parametrize("options", [[], None])
+def test_short_question_accepts_empty_options(options):
+    q = parse_questions({"questions": [dict(SHORT_ITEM, options=options)]})[0]
+    assert q.kind == "short" and q.reference_answer == SHORT_ITEM["reference_answer"]
+
+
+@pytest.mark.parametrize("options", [["A", "B"], ["A", "A", "C", "D"], ["A", "", "C", "D"]])
+def test_invalid_nonempty_choices_do_not_fall_back_to_short(options):
+    with pytest.raises(ValueError):
+        parse_questions({"questions": [dict(SHORT_ITEM, options=options, answer=0)]})
+
+
+def test_grade_accepts_numeric_string_ids_and_null_feedback():
+    from quiz import parse_grades
+    grades = parse_grades({"grades": [
+        {"id": "2", "verdict": "wrong", "feedback": None},
+        {"id": "1", "verdict": "correct", "feedback": 123},
+    ]}, 2)
+    assert [(g.verdict, g.feedback) for g in grades] == [("correct", ""), ("wrong", "")]
+
+
+@pytest.mark.parametrize("identifier", [True, False, "0", "3", "1.0", "-1", "one", "1" * 5000])
+def test_grade_rejects_invalid_ids(identifier):
+    from quiz import parse_grades
+    assert parse_grades({"grades": [{"id": identifier, "verdict": "correct"}]}, 2)[0].verdict == "ungraded"
+
+
+def test_grade_duplicate_numeric_string_id_is_not_scored():
+    from quiz import parse_grades
+    grades = parse_grades({"grades": [
+        {"id": 1, "verdict": "correct"}, {"id": "1", "verdict": "wrong"},
+    ]}, 1)
+    assert grades[0].verdict == "ungraded"
+
+
 @pytest.mark.parametrize("options", [["A", "A", "C", "D"], ["A", " ", "C", "D"], "ABCD", [1, 2, 3, 4]])
 def test_choice_rejects_bad_options(options):
     with pytest.raises(ValueError):

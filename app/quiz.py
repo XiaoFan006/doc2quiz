@@ -257,8 +257,8 @@ def _normalize_question(item: object) -> Question | None:
         return None
 
     raw_answer = item.get("answer")
-    if "options" in item:
-        options = item["options"]
+    options = item.get("options")
+    if isinstance(options, list) and options:
         if not isinstance(options, list) or len(options) != 4:
             return None
         if not all(isinstance(o, str) and o.strip() for o in options):
@@ -313,6 +313,10 @@ def parse_grades(payload: dict, expected: int) -> list[Grade]:
             if not isinstance(item, dict):
                 continue
             identifier = item.get("id")
+            if isinstance(identifier, str) and re.fullmatch(r"[0-9]+", identifier):
+                # 限制长度，避免异常长数字触发 int 转换限制。
+                normalized_id = identifier.lstrip("0") or "0"
+                identifier = int(normalized_id) if len(normalized_id) <= len(str(expected)) else None
             if type(identifier) is not int or not 1 <= identifier <= expected:
                 continue
             if identifier in seen:
@@ -321,7 +325,9 @@ def parse_grades(payload: dict, expected: int) -> list[Grade]:
             seen.add(identifier)
             verdict = str(item.get("verdict") or "").strip().lower()
             feedback = item.get("feedback", "")
-            if verdict in VERDICT_POINTS and isinstance(feedback, str):
+            if not isinstance(feedback, str):
+                feedback = ""
+            if verdict in VERDICT_POINTS:
                 grades[identifier - 1] = Grade(verdict, feedback.strip())
     return grades
 
