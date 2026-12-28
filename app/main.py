@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-import os
+import base64
 import hashlib
+import html
+import os
+from pathlib import Path
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -30,7 +33,239 @@ from reader import ReadError, read_material
 
 load_dotenv()
 
-st.set_page_config(page_title="doc2quiz", page_icon="📝", layout="centered")
+st.set_page_config(page_title="doc2quiz · 学习材料变题目", page_icon="📝", layout="centered")
+
+DIFFICULTY_SHORT = {"easy": "简单", "medium": "中等", "hard": "困难"}
+
+PAGE_CSS = """<style>
+:root {
+  --dq-blue: #2563EB;
+  --dq-blue-dark: #1D4ED8;
+  --dq-blue-soft: #EFF6FF;
+  --dq-border: #DBEAFE;
+  --dq-text: #0F172A;
+  --dq-muted: #64748B;
+}
+
+html, body, .stApp, [data-testid="stAppViewContainer"] {
+  font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
+}
+
+.stApp {
+  background:
+    radial-gradient(circle at 10% 0%, rgba(147, 197, 253, 0.28), transparent 34rem),
+    radial-gradient(circle at 100% 12%, rgba(191, 219, 254, 0.38), transparent 30rem),
+    #F4F7FE;
+  color: var(--dq-text);
+}
+
+header[data-testid="stHeader"] {
+  background: transparent;
+}
+
+.block-container {
+  max-width: 880px;
+  padding-top: 1.6rem;
+  padding-bottom: 4rem;
+}
+
+/* ---------- 顶部横幅 ---------- */
+.hero {
+  background:
+    radial-gradient(circle at 88% 16%, rgba(255, 255, 255, 0.20), transparent 11rem),
+    radial-gradient(circle at 6% 100%, rgba(255, 255, 255, 0.13), transparent 14rem),
+    linear-gradient(135deg, #1D4ED8 0%, #2563EB 58%, #3B82F6 100%);
+  border-radius: 24px;
+  padding: 2rem 2.2rem 1.9rem;
+  color: #FFFFFF;
+  box-shadow: 0 18px 40px -22px rgba(37, 99, 235, 0.65);
+  margin-bottom: 1.1rem;
+  position: relative;
+  overflow: hidden;
+}
+.hero::after {
+  content: "";
+  position: absolute;
+  right: 1.4rem;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14.5rem;
+  height: 14.5rem;
+  background-image: url("__HERO_IMAGE__");
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  border-radius: 22px;
+  border: 2px solid rgba(255, 255, 255, .35);
+  box-shadow: 0 16px 30px -14px rgba(15, 23, 42, .55);
+  opacity: .96;
+  z-index: 0;
+  pointer-events: none;
+}
+.hero > * { position: relative; z-index: 1; }
+.hero-brand {
+  display: flex; align-items: center; gap: .55rem;
+  font-weight: 700; font-size: 1.05rem; letter-spacing: .02em;
+  opacity: .95; margin-bottom: 1rem;
+}
+.hero-brand .brand-icon {
+  width: 2rem; height: 2rem; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 10px; background: rgba(255, 255, 255, .18); font-size: 1.05rem;
+}
+.hero-title {
+  font-size: 2.15rem; line-height: 1.25; font-weight: 800;
+  letter-spacing: -0.02em; margin: 0 0 .7rem;
+}
+.hero-title .hero-highlight { color: #DBEAFE; }
+.hero-desc {
+  font-size: .98rem; line-height: 1.7; color: rgba(255, 255, 255, .88);
+  margin: 0; max-width: 34rem;
+}
+.hero-chips { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1.1rem; }
+.hero-chips span {
+  background: rgba(255, 255, 255, .15); border: 1px solid rgba(255, 255, 255, .24);
+  color: #fff; border-radius: 999px; padding: .3rem .75rem; font-size: .8rem; line-height: 1.2;
+}
+
+/* ---------- 卡片与分区标题 ---------- */
+div[data-testid="stVerticalBlockBorderWrapper"] {
+  border: 1px solid var(--dq-border) !important;
+  border-radius: 18px !important;
+  background: #FFFFFF !important;
+  box-shadow: 0 12px 32px -26px rgba(37, 99, 235, 0.55);
+  padding: 1.05rem 1.15rem 1rem !important;
+}
+
+.section-head { display: flex; align-items: flex-start; gap: .75rem; margin: .25rem 0 .85rem; }
+.step-badge {
+  flex: 0 0 auto; width: 1.75rem; height: 1.75rem; border-radius: 10px;
+  background: linear-gradient(135deg, #2563EB, #3B82F6); color: #fff;
+  font-weight: 800; font-size: .9rem; display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: 0 6px 12px -6px rgba(37, 99, 235, .7);
+}
+.section-title { font-size: 1.12rem; font-weight: 800; color: var(--dq-text); line-height: 1.35; }
+.section-sub { font-size: .82rem; color: var(--dq-muted); margin-top: .15rem; line-height: 1.5; }
+
+.meta-row {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem;
+  border-top: 1px dashed var(--dq-border); margin-top: .85rem; padding-top: .7rem;
+  font-size: .78rem; color: var(--dq-muted);
+}
+
+/* ---------- 题目卡片 ---------- */
+.q-head { display: flex; align-items: center; gap: .5rem; margin: .1rem 0 .35rem; }
+.q-num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.65rem; height: 1.65rem; border-radius: 50%;
+  background: var(--dq-blue-soft); color: var(--dq-blue-dark);
+  font-weight: 800; font-size: .85rem; border: 1px solid #BFDBFE;
+}
+.q-tag { border-radius: 999px; padding: .14rem .55rem; font-size: .72rem; font-weight: 700; }
+.tag-choice { background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; }
+.tag-short { background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; }
+.q-title {
+  font-size: 1rem; font-weight: 700; line-height: 1.65; color: var(--dq-text);
+  margin-bottom: .55rem; white-space: pre-wrap;
+}
+
+.empty-state {
+  background: #FFFFFF; border: 1px dashed #BFDBFE; border-radius: 16px;
+  padding: 1.15rem 1.3rem; color: #475569; font-size: .9rem; line-height: 1.6;
+  display: flex; gap: .6rem; align-items: center;
+}
+
+/* ---------- 控件样式 ---------- */
+div.stButton > button, div[data-testid="stFormSubmitButton"] > button {
+  border-radius: 12px; min-height: 2.6rem; font-weight: 700;
+}
+[data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] {
+  background: linear-gradient(135deg, #2563EB, #1D4ED8);
+  border-color: transparent; color: #fff;
+  box-shadow: 0 10px 18px -12px rgba(37, 99, 235, .9);
+}
+[data-testid="stBaseButton-primary"]:hover, [data-testid="stBaseButton-primaryFormSubmit"]:hover {
+  background: linear-gradient(135deg, #1D4ED8, #1E40AF); color: #fff;
+}
+div[data-testid="stSegmentedControl"] button { border-radius: 10px; }
+
+div[data-testid="stTextArea"] textarea {
+  border-radius: 12px; background: #FBFDFF;
+}
+div[data-testid="stFileUploaderDropzone"] {
+  border-radius: 14px; border: 1.5px dashed #93C5FD; background: #F8FBFF;
+}
+div[data-testid="stForm"] div[role="radiogroup"] label {
+  border-radius: 10px; padding: .3rem .55rem; transition: background .15s ease;
+}
+div[data-testid="stForm"] div[role="radiogroup"] label:hover { background: #EFF6FF; }
+
+div[data-testid="stExpander"] {
+  border: 1px solid var(--dq-border); border-radius: 14px; background: #FFFFFF;
+}
+div[data-testid="stExpander"] summary { font-weight: 700; }
+
+div[data-testid="stMetric"] {
+  background: linear-gradient(135deg, #EFF6FF, #FFFFFF);
+  border: 1px solid #BFDBFE; border-radius: 16px; padding: 1rem 1.2rem;
+}
+div[data-testid="stMetricLabel"] { color: #475569; font-weight: 600; }
+div[data-testid="stMetricValue"] { color: #1D4ED8; font-weight: 800; }
+
+div[data-testid="stAlert"] { border-radius: 12px; }
+
+@media (max-width: 640px) {
+  .block-container { padding-left: 1rem; padding-right: 1rem; padding-top: 1rem; }
+  .hero { padding: 1.4rem 1.25rem; border-radius: 18px; }
+  .hero-title { font-size: 1.55rem; }
+  .hero-desc { font-size: .9rem; }
+  .hero::after { width: 9.5rem; height: 9.5rem; right: .9rem; }
+}
+</style>"""
+
+HERO_HTML = """<div class="hero">
+  <div class="hero-brand"><span class="brand-icon">📝</span><span>doc2quiz</span></div>
+  <div class="hero-title">把课件、笔记变成<br><span class="hero-highlight">带解析的练习题</span></div>
+  <div class="hero-desc">粘贴学习材料或上传 PDF，几秒内生成单选题和简答题；在线作答，自动判分与解析。</div>
+  <div class="hero-chips">
+    <span>⚡ 流式出题</span>
+    <span>🧩 单选 · 简答</span>
+    <span>✅ 在线判分</span>
+  </div>
+</div>"""
+
+
+def hero_image_uri() -> str:
+    """把横幅右边的人物图读成 base64，直接嵌进 CSS（本地和 Streamlit Cloud 都能显示）。"""
+    path = Path(__file__).resolve().parent / "assets" / "hero-mascot.png"
+    try:
+        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    except OSError:
+        return ""
+    return f"data:image/png;base64,{encoded}"
+
+
+def inject_styles() -> None:
+    st.markdown(PAGE_CSS.replace("__HERO_IMAGE__", hero_image_uri()), unsafe_allow_html=True)
+
+
+def section_header(step: str, title: str, subtitle: str = "") -> None:
+    sub = f'<div class="section-sub">{html.escape(subtitle)}</div>' if subtitle else ""
+    st.markdown(
+        f'<div class="section-head"><span class="step-badge">{html.escape(step)}</span>'
+        f'<div><div class="section-title">{html.escape(title)}</div>{sub}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def question_header(i: int, q: Question) -> str:
+    if q.kind == "short":
+        tag = '<span class="q-tag tag-short">简答题</span>'
+    else:
+        tag = '<span class="q-tag tag-choice">单选题</span>'
+    return (
+        f'<div class="q-head"><span class="q-num">{i}</span>{tag}</div>'
+        f'<div class="q-title">{html.escape(q.question)}</div>'
+    )
 
 
 def get_secret(name: str, default: str = "") -> str:
@@ -179,28 +414,33 @@ def render_short_review(i: int, q: Question, answer: str, grade: Grade | None) -
 
 def render_quiz(questions: list[Question]) -> None:
     """渲染答题表单与判分结果。"""
-    st.divider()
-    with st.form("quiz_form"):
+    with st.form("quiz_form", border=False):
         answers = []
         for i, q in enumerate(questions, start=1):
-            st.markdown(f"**{i}. {q.question}**")
-            if q.kind == "short":
-                answers.append(
-                    st.text_area("你的答案", key=f"short_{st.session_state.get('quiz_version', 0)}_{i}", height=110, max_chars=MAX_ANSWER_CHARS, placeholder="用自己的话写出要点……")
-                )
-            else:
-                answers.append(
-                    st.radio(
-                        "选项",
-                        options=range(len(q.options)),
-                        format_func=lambda idx, opts=q.options: f"{chr(65 + idx)}. {opts[idx]}",
-                        index=None,
-                        key=f"choice_{st.session_state.get('quiz_version', 0)}_{i}",
-                        label_visibility="collapsed",
+            with st.container(border=True):
+                st.markdown(question_header(i, q), unsafe_allow_html=True)
+                if q.kind == "short":
+                    answers.append(
+                        st.text_area(
+                            "你的答案",
+                            key=f"short_{st.session_state.get('quiz_version', 0)}_{i}",
+                            height=110,
+                            max_chars=MAX_ANSWER_CHARS,
+                            placeholder="用自己的话写出要点……",
+                        )
                     )
-                )
-            st.write("")
-        submitted = st.form_submit_button("提交答案")
+                else:
+                    answers.append(
+                        st.radio(
+                            "选项",
+                            options=range(len(q.options)),
+                            format_func=lambda idx, opts=q.options: f"{chr(65 + idx)}. {opts[idx]}",
+                            index=None,
+                            key=f"choice_{st.session_state.get('quiz_version', 0)}_{i}",
+                            label_visibility="collapsed",
+                        )
+                    )
+        submitted = st.form_submit_button("提交答案", type="primary", use_container_width=True)
 
     if submitted:
         st.session_state.submitted = True
@@ -211,6 +451,8 @@ def render_quiz(questions: list[Question]) -> None:
 
     if not st.session_state.get("submitted"):
         return
+
+    section_header("4", "成绩与解析", "简答题未批改时不计入总分，可对照参考答案自查或点 AI 批改")
 
     # 判分用的是提交那一刻的答案快照，之后改动表单里的选项不影响这次结果
     answers = st.session_state.answers
@@ -249,83 +491,100 @@ def render_quiz(questions: list[Question]) -> None:
             render_choice_review(i, q, answers[i - 1])
 
 
-st.title("📝 doc2quiz")
-st.caption("把课件、笔记或文章变成带解析的题目")
+inject_styles()
+st.markdown(HERO_HTML, unsafe_allow_html=True)
 
-with st.sidebar:
-    st.header("设置")
-    num_questions = st.slider("题目数量", min_value=3, max_value=10, value=5)
-    difficulty = st.radio(
-        "难度",
-        options=list(DIFFICULTY_LABELS),
-        format_func=lambda k: DIFFICULTY_LABELS[k],
-        index=1,
-    )
-    question_type = st.radio(
-        "题型",
-        options=list(QUESTION_TYPE_LABELS),
-        format_func=lambda k: QUESTION_TYPE_LABELS[k],
-        index=0,
-        help="简答题需要自己写答案。提交后先给出参考答案，想批改可以再点按钮（会多一次模型调用）。",
-    )
-    st.divider()
-    st.caption(f"材料最多读取前 {MAX_CHARS} 个字符")
-    spent = st.session_state.get("total_tokens", 0)
-    st.caption(f"本次会话累计消耗：{spent} token")
-
-source = st.radio("材料来源", ["直接粘贴文本", "上传文件（.txt / .md / .pdf）"], horizontal=True)
-
-apply_pending_clear()
-
-generate_clicked = False
-text = ""
-
-if source == "直接粘贴文本":
-    # 文本框放在 form 里：Streamlit 只在失焦或提交时才同步内容，
-    # 所以「生成题目」直接做成 form 的提交按钮，一次到位，
-    # 不会出现「按钮已亮但内容还没同步」的空档。
-    with st.form("paste_form", border=False):
-        text = st.text_area(
-            "把你的学习材料贴在这里",
-            height=240,
-            placeholder="例如一段课本内容、课程笔记……",
-            key="pasted_text",
+with st.container(border=True):
+    section_header("1", "出题设置", "选好题量、难度和题型")
+    col_num, col_diff, col_type = st.columns([0.9, 0.95, 1.35])
+    with col_num:
+        num_questions = st.slider("题目数量", min_value=3, max_value=10, value=5)
+    with col_diff:
+        difficulty = st.segmented_control(
+            "难度",
+            options=list(DIFFICULTY_LABELS),
+            format_func=lambda k: DIFFICULTY_SHORT.get(k, k),
+            default="medium",
+            help="简单侧重概念记忆；中等侧重理解与区分；困难侧重推理与易混点辨析",
         )
-        col1, col2 = st.columns([2, 1])
-        generate_clicked = col1.form_submit_button(
+    with col_type:
+        question_type = st.segmented_control(
+            "题型",
+            options=list(QUESTION_TYPE_LABELS),
+            format_func=lambda k: QUESTION_TYPE_LABELS[k],
+            default="choice",
+            help="简答题需要自己写答案。提交后先给出参考答案，想批改可以再点按钮（会多一次模型调用）。",
+        )
+    difficulty = difficulty or "medium"
+    question_type = question_type or "choice"
+    spent = st.session_state.get("total_tokens", 0)
+    st.markdown(
+        f'<div class="meta-row"><span>📄 材料最多读取前 {MAX_CHARS} 个字符</span>'
+        f'<span>🪙 本次会话累计消耗：{spent} token</span></div>',
+        unsafe_allow_html=True,
+    )
+
+with st.container(border=True):
+    section_header("2", "放入学习材料", "粘贴一段文字，或上传 .txt / .md / .pdf（PDF 仅支持文字版）")
+    source = st.segmented_control(
+        "材料来源",
+        ["直接粘贴文本", "上传文件（.txt / .md / .pdf）"],
+        default="直接粘贴文本",
+        label_visibility="collapsed",
+    )
+    source = source or "直接粘贴文本"
+
+    apply_pending_clear()
+
+    generate_clicked = False
+    text = ""
+
+    if source == "直接粘贴文本":
+        # 文本框放在 form 里：Streamlit 只在失焦或提交时才同步内容，
+        # 所以「生成题目」直接做成 form 的提交按钮，一次到位，
+        # 不会出现「按钮已亮但内容还没同步」的空档。
+        with st.form("paste_form", border=False):
+            text = st.text_area(
+                "把你的学习材料贴在这里",
+                height=220,
+                placeholder="例如一段课本内容、课程笔记……",
+                key="pasted_text",
+            )
+            col1, col2 = st.columns([3, 1])
+            generate_clicked = col1.form_submit_button(
+                "生成题目",
+                type="primary",
+                use_container_width=True,
+            )
+            clear_clicked = col2.form_submit_button("清空", use_container_width=True)
+        if clear_clicked:
+            queue_clear()
+            st.rerun()
+    else:
+        uploaded = st.file_uploader(
+            "选择文件",
+            type=["txt", "md", "pdf"],
+            key=f"upload_{st.session_state.get('upload_version', 0)}",
+            help="PDF 只支持文字版；扫描件、纯图片的 PDF 提取不到文字。",
+        )
+        if uploaded is not None:
+            try:
+                text = read_uploaded(uploaded)
+            except ReadError as exc:
+                st.error(str(exc))
+            if text:
+                st.success(f"已读取 {len(text)} 个字符")
+
+        col1, col2 = st.columns([3, 1])
+        generate_clicked = col1.button(
             "生成题目",
             type="primary",
+            disabled=not text.strip(),
             use_container_width=True,
         )
-        clear_clicked = col2.form_submit_button("清空", use_container_width=True)
-    if clear_clicked:
-        queue_clear()
-        st.rerun()
-else:
-    uploaded = st.file_uploader(
-        "选择文件",
-        type=["txt", "md", "pdf"],
-        key=f"upload_{st.session_state.get('upload_version', 0)}",
-        help="PDF 只支持文字版；扫描件、纯图片的 PDF 提取不到文字。",
-    )
-    if uploaded is not None:
-        try:
-            text = read_uploaded(uploaded)
-        except ReadError as exc:
-            st.error(str(exc))
-        if text:
-            st.success(f"已读取 {len(text)} 个字符")
-
-    col1, col2 = st.columns([2, 1])
-    generate_clicked = col1.button(
-        "生成题目",
-        type="primary",
-        disabled=not text.strip(),
-        use_container_width=True,
-    )
-    if col2.button("清空", use_container_width=True):
-        queue_clear()
-        st.rerun()
+        if col2.button("清空", use_container_width=True):
+            queue_clear()
+            st.rerun()
 
 preview = truncate_text(text)
 material_issue = check_material(preview) if preview else None
@@ -350,7 +609,7 @@ if generate_clicked:
         st.error("没有找到 DEEPSEEK_API_KEY。请复制 .env.example 为 .env 并填入你的 Key。")
     else:
         client, model_name = conn
-        st.divider()
+        section_header("3", "正在生成题目", "边生成边显示，第一道题几秒内就会出现")
         status = st.status("正在生成题目……", expanded=False)
         progress = st.progress(0.0, text=f"已生成 0 / {num_questions} 道题")
         collected: list[Question] = []
@@ -407,9 +666,14 @@ notice = st.session_state.pop("generation_notice", None)
 if notice:
     st.warning(notice)
 if questions:
+    section_header("3", "在线答题", f"共 {len(questions)} 道题 · 提交后自动判分，简答题可对照参考答案或让 AI 批改")
     usage = st.session_state.get("usage")
     if usage is not None:
         st.caption(f"本次生成消耗：{usage}")
     render_quiz(questions)
 else:
-    st.info("在上方粘贴材料或上传文件，然后点击「生成题目」。")
+    st.markdown(
+        '<div class="empty-state"><span>👆</span>'
+        '<span>在上方粘贴学习材料或上传文件，点击「生成题目」，生成的题目会出现在这里。</span></div>',
+        unsafe_allow_html=True,
+    )

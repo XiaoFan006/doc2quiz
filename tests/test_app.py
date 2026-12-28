@@ -25,7 +25,8 @@ def app() -> AppTest:
 
 
 def source_radio(at: AppTest):
-    return next(r for r in at.radio if r.label == "材料来源")
+    """材料来源控件（分段控件；函数名沿用旧称呼，测试里都在用它）。"""
+    return next(s for s in at.segmented_control if s.label == "材料来源")
 
 
 def generate_button(at: AppTest):
@@ -133,7 +134,7 @@ def test_page_loads_without_error(app):
 
 def test_question_type_option_defaults_to_choice(app):
     at = app.run()
-    assert next(r for r in at.radio if r.label == "题型").value == "choice"
+    assert next(s for s in at.segmented_control if s.label == "题型").value == "choice"
 
 
 def test_empty_material_does_not_call_api(app):
