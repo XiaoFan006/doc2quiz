@@ -51,6 +51,10 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
   font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
 }
 
+.hero, .hero * {
+  font-family: "KaiTi", "STKaiti", "Kaiti SC", "楷体", "KaiTi_GB2312", "FangSong", "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", serif !important;
+}
+
 .stApp {
   background:
     radial-gradient(circle at 10% 0%, rgba(147, 197, 253, 0.28), transparent 34rem),
@@ -76,7 +80,7 @@ header[data-testid="stHeader"] {
     radial-gradient(circle at 6% 100%, rgba(255, 255, 255, 0.13), transparent 14rem),
     linear-gradient(135deg, #1D4ED8 0%, #2563EB 58%, #3B82F6 100%);
   border-radius: 24px;
-  padding: 2rem 2.2rem 1.9rem;
+  padding: 2rem 17.5rem 1.9rem 2.2rem;
   color: #FFFFFF;
   box-shadow: 0 18px 40px -22px rgba(37, 99, 235, 0.65);
   margin-bottom: 1.1rem;
@@ -95,10 +99,8 @@ header[data-testid="stHeader"] {
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;
-  border-radius: 22px;
-  border: 2px solid rgba(255, 255, 255, .35);
-  box-shadow: 0 16px 30px -14px rgba(15, 23, 42, .55);
-  opacity: .96;
+  filter: drop-shadow(0 14px 22px rgba(15, 23, 42, .35));
+  opacity: .97;
   z-index: 0;
   pointer-events: none;
 }
@@ -215,10 +217,10 @@ div[data-testid="stAlert"] { border-radius: 12px; }
 
 @media (max-width: 640px) {
   .block-container { padding-left: 1rem; padding-right: 1rem; padding-top: 1rem; }
-  .hero { padding: 1.4rem 1.25rem; border-radius: 18px; }
-  .hero-title { font-size: 1.55rem; }
-  .hero-desc { font-size: .9rem; }
-  .hero::after { width: 9.5rem; height: 9.5rem; right: .9rem; }
+  .hero { padding: 1.3rem 9.4rem 1.2rem 1.25rem; border-radius: 18px; }
+  .hero-title { font-size: 1.45rem; }
+  .hero-desc { font-size: .88rem; }
+  .hero::after { width: 7.6rem; height: 7.6rem; right: .7rem; }
 }
 </style>"""
 
