@@ -272,6 +272,10 @@ SMOOTH_CARET_HTML = """<!doctype html>
       hideCaret();
       return;
     }
+    if (!doc.hasFocus()) {
+      hideCaret();
+      return;
+    }
     // 页面重绘可能把节点从 body 里移走，这里兜底重新挂载
     if (doc.body && !doc.body.contains(caret)) doc.body.appendChild(caret);
     if (doc.body && !doc.body.contains(mirror)) doc.body.appendChild(mirror);
@@ -344,7 +348,13 @@ SMOOTH_CARET_HTML = """<!doctype html>
   }
 
   if (win.MutationObserver) {
-    new win.MutationObserver(function () { schedule(); }).observe(doc.body, { childList: true, subtree: true });
+    new win.MutationObserver(function (records) {
+      // Measuring text changes the mirror itself. React only to page changes,
+      // otherwise each frame schedules another frame even while typing is idle.
+      if (records.some(function (record) {
+        return !mirror.contains(record.target) && !caret.contains(record.target);
+      })) schedule();
+    }).observe(doc.body, { childList: true, subtree: true });
   }
 })();
 </script>
