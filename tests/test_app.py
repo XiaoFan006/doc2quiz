@@ -126,6 +126,45 @@ def test_uploaded_file_is_parsed_once_per_session(app, monkeypatch):
 # ---------- 页面与设置 ----------
 
 
+def test_full_plan_resume_generate_and_revisit(app, monkeypatch):
+    from test_study_plan import choice
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    replies = iter([
+        {"topics": [f"知识点{i}" for i in range(10)]},
+        {"bad": []}, {"topics": ["末尾知识点"]},
+        {"questions": [choice(i) for i in range(1, 11)]},
+        {"questions": [choice(11)]},
+    ])
+    client = FakeClient("", 10, 5)
+    def respond(**kwargs):
+        client._content = json.dumps(next(replies))
+        return client._create(**kwargs)
+    client.chat.completions.create = respond
+    monkeypatch.setattr(quiz, "make_client", lambda *args: (client, "test"))
+    at = app.run()
+    def click(label):
+        next(b for b in at.button if b.label == label).click().run()
+        assert not at.exception
+    next(s for s in at.segmented_control if s.label == "练习模式").set_value("知识点全覆盖").run()
+    at.text_area[0].set_value("学习材料。" * 1300)
+    click("预览分析范围")
+    click("提取知识点")
+    assert at.error and len(at.session_state["plan"].extracted) == 1
+    click("继续分析")
+    click("确认清单并生成第一批")
+    assert len(option_radios(at)) == 10
+    option_radios(at)[0].set_value(1)
+    click("提交答案")
+    click("生成下一批")
+    assert len(option_radios(at)) == 1 and not at.session_state["plan"].pending()
+    at.selectbox[-1].set_value(0).run()
+    assert not at.exception and option_radios(at)[0].value == 1
+    assert at.metric[0].value == "1 / 10"
+    assert at.session_state["total_tokens"] == 75
+    click("重新开始（清空本次进度）")
+    assert "plan" not in at.session_state
+
+
 def test_page_loads_without_error(app):
     at = app.run()
     assert not at.exception

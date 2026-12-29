@@ -30,6 +30,8 @@ from quiz import (
     truncate_text,
 )
 from reader import ReadError, read_material
+from study_plan import MAX_DOCUMENT, Batch, Plan, split_material
+from plan_ui import show_plan
 
 load_dotenv()
 
@@ -311,17 +313,17 @@ def save_questions(questions: list[Question], usage: Usage | None) -> None:
         st.session_state.usage = usage
 
 
-def read_uploaded(uploaded) -> str:
+def read_uploaded(uploaded, limit=MAX_CHARS) -> str:
     """只在当前用户会话中复用最近一次文件解析结果。"""
     if not hasattr(uploaded, "getvalue"):
-        return read_material(uploaded, MAX_CHARS)
+        return read_material(uploaded, limit)
     data = uploaded.getvalue()
-    identity = (uploaded.name, hashlib.sha256(data).hexdigest())
+    identity = (uploaded.name, hashlib.sha256(data).hexdigest(), limit)
     cached = st.session_state.get("material_cache")
     if cached is not None and cached[0] == identity:
         return cached[1]
     uploaded.seek(0)
-    text = read_material(uploaded, MAX_CHARS)
+    text = read_material(uploaded, limit)
     st.session_state.material_cache = (identity, text)
     return text
 
@@ -331,10 +333,16 @@ def queue_clear() -> None:
     st.session_state["_do_clear"] = True
 
 
-def apply_pending_clear() -> None:
+def apply_pending_clear(full: bool) -> None:
     """在控件渲染之前执行清空，否则 Streamlit 不允许修改已实例化控件对应的状态。"""
     if st.session_state.pop("_do_clear", False):
+        # 快速出题的作答状态无论哪种模式都一起清掉，避免切回去时旧题目还在。
         reset_session()
+        st.session_state.pop("generation_notice", None)
+        if full:
+            st.session_state.pop("plan", None)
+            st.session_state.pop("batch_notice", None)
+            st.session_state.pop("analysis_error", None)
         st.session_state.pop("pasted_text", None)
         st.session_state.pop("material_cache", None)
         st.session_state["upload_version"] = st.session_state.get("upload_version", 0) + 1
@@ -351,19 +359,19 @@ def pending_indexes(
     ]
 
 
-def grade_in_session(questions: list[Question], answers: list, indexes: list[int]) -> dict[int, Grade]:
+def grade_in_session(questions: list[Question], answers: list, indexes: list[int], state) -> dict[int, Grade]:
     """批改 indexes 指定的简答题，返回 {题目下标: 批改结果}。
 
     批改不了（没配 Key、网络失败等）时给出提示并返回空字典，
     这些题保持「未批改」，不计入得分，按钮会留着让用户重试。
     """
+    usage = Usage()
     try:
         conn = make_api_client()
         if conn is None:
             st.warning("没有配置 API Key，没法批改简答题，请对照参考答案自查。")
             return {}
         client, model_name = conn
-        usage = Usage()
         with st.spinner("正在批改简答题……"):
             found = grade_short_answers(
                 client, model_name, [(questions[i], str(answers[i])) for i in indexes], usage=usage
@@ -374,9 +382,10 @@ def grade_in_session(questions: list[Question], answers: list, indexes: list[int
             "可以稍后再点一次「AI 批改简答题」，或先对照参考答案自查。"
         )
         return {}
+    finally:
+        add_usage(usage)
 
-    add_usage(usage)
-    st.session_state.grade_usage = usage
+    state.grade_usage = usage
     return dict(zip(indexes, found))
 
 
@@ -414,18 +423,27 @@ def render_short_review(i: int, q: Question, answer: str, grade: Grade | None) -
             st.info(f"解析：{q.explanation}")
 
 
-def render_quiz(questions: list[Question]) -> None:
+def render_quiz(questions: list[Question], batch: Batch | None = None) -> None:
     """渲染答题表单与判分结果。"""
-    with st.form("quiz_form", border=False):
+    state = batch or st.session_state
+    version = st.session_state.get("quiz_version", 0)
+    if batch:
+        version = f"plan_{st.session_state.plan_version}_{st.session_state.plan.current}"
+    with st.form(f"quiz_form_{version}", border=False):
         answers = []
         for i, q in enumerate(questions, start=1):
             with st.container(border=True):
+                if batch:
+                    topic_id = batch.ids[i - 1]
+                    st.caption(f"考点 {topic_id} · {st.session_state.plan.topics[topic_id - 1][1]}")
                 st.markdown(question_header(i, q), unsafe_allow_html=True)
+                previous = state.answers[i - 1] if getattr(state, "submitted", False) else None
                 if q.kind == "short":
                     answers.append(
                         st.text_area(
                             "你的答案",
-                            key=f"short_{st.session_state.get('quiz_version', 0)}_{i}",
+                            key=f"short_{version}_{i}",
+                            value=previous or "",
                             height=110,
                             max_chars=MAX_ANSWER_CHARS,
                             placeholder="用自己的话写出要点……",
@@ -437,35 +455,35 @@ def render_quiz(questions: list[Question]) -> None:
                             "选项",
                             options=range(len(q.options)),
                             format_func=lambda idx, opts=q.options: f"{chr(65 + idx)}. {opts[idx]}",
-                            index=None,
-                            key=f"choice_{st.session_state.get('quiz_version', 0)}_{i}",
+                            index=previous,
+                            key=f"choice_{version}_{i}",
                             label_visibility="collapsed",
                         )
                     )
         submitted = st.form_submit_button("提交答案", type="primary", use_container_width=True)
 
     if submitted:
-        st.session_state.submitted = True
-        st.session_state.answers = answers
+        state.submitted = True
+        state.answers = answers
         # 重新提交后旧的批改结果作废，要重新批改
-        st.session_state.grades = {}
-        st.session_state.pop("grade_usage", None)
+        state.grades = {}
+        state.grade_usage = None
 
-    if not st.session_state.get("submitted"):
+    if not getattr(state, "submitted", False):
         return
 
     section_header("4", "成绩与解析", "简答题未批改时不计入总分，可对照参考答案自查或点 AI 批改")
 
     # 判分用的是提交那一刻的答案快照，之后改动表单里的选项不影响这次结果
-    answers = st.session_state.answers
-    grades = st.session_state.grades
+    answers = state.answers
+    grades = state.grades
 
     # 简答题默认不批改：先给出参考答案让用户自查，想批改再点按钮（会多一次模型调用）
     pending = pending_indexes(questions, answers, grades)
     short_total = sum(1 for q in questions if q.kind == "short")
     short_answered = sum(1 for i, q in enumerate(questions) if q.kind == "short" and str(answers[i]).strip())
     if pending and st.button("AI 批改简答题", type="primary", help="把已作答的简答题交给模型批改，会多一次模型调用。"):
-        grades.update(grade_in_session(questions, answers, pending))
+        grades.update(grade_in_session(questions, answers, pending, state))
         pending = pending_indexes(questions, answers, grades)
         if not pending:
             # 按钮在批改之前就已经画出来了，重画一次它才会消失
@@ -482,7 +500,7 @@ def render_quiz(questions: list[Question]) -> None:
         st.info("简答题还没有写答案。在上方文本框里写下答案再提交，就会出现「AI 批改简答题」按钮。")
     st.metric("得分", f"{format_score(score)} / {total}" if total else "—")
 
-    grade_usage = st.session_state.get("grade_usage")
+    grade_usage = getattr(state, "grade_usage", None)
     if grade_usage is not None:
         st.caption(f"本次批改消耗：{grade_usage}")
 
@@ -497,34 +515,49 @@ inject_styles()
 st.markdown(HERO_HTML, unsafe_allow_html=True)
 
 with st.container(border=True):
-    section_header("1", "出题设置", "选好题量、难度和题型")
+    section_header("1", "出题设置", "快速出题适合小测，全覆盖模式按知识点分批练习")
+    full = st.segmented_control("练习模式", ["快速出题", "知识点全覆盖"], default="快速出题") == "知识点全覆盖"
+    apply_pending_clear(full)
+    locked = full and bool(getattr(st.session_state.get("plan"), "topics", None))
     col_num, col_diff, col_type = st.columns([0.9, 0.95, 1.35])
     with col_num:
-        num_questions = st.slider("题目数量", min_value=3, max_value=10, value=5)
+        if full:
+            st.caption("每个知识点 1 题 · 每批最多 10 题")
+        else:
+            num_questions = st.slider("题目数量", min_value=3, max_value=10, value=5)
     with col_diff:
         difficulty = st.segmented_control(
             "难度",
+            disabled=locked,
             options=list(DIFFICULTY_LABELS),
             format_func=lambda k: DIFFICULTY_SHORT.get(k, k),
-            default="medium",
+            default=st.session_state.plan.difficulty if locked else "medium",
+            key="plan_difficulty" if locked else "difficulty",
             help="简单侧重概念记忆；中等侧重理解与区分；困难侧重推理与易混点辨析",
         )
     with col_type:
         question_type = st.segmented_control(
             "题型",
+            disabled=locked,
             options=list(QUESTION_TYPE_LABELS),
             format_func=lambda k: QUESTION_TYPE_LABELS[k],
-            default="choice",
+            default=st.session_state.plan.kind if locked else "choice",
+            key="plan_kind" if locked else "kind",
             help="简答题需要自己写答案。提交后先给出参考答案，想批改可以再点按钮（会多一次模型调用）。",
         )
     difficulty = difficulty or "medium"
     question_type = question_type or "choice"
     spent = st.session_state.get("total_tokens", 0)
+    limit_label = f"分段分析 · 最多 {MAX_DOCUMENT} 个字符" if full else f"材料最多读取前 {MAX_CHARS} 个字符"
     st.markdown(
-        f'<div class="meta-row"><span>📄 材料最多读取前 {MAX_CHARS} 个字符</span>'
+        f'<div class="meta-row"><span>📄 {limit_label}</span>'
         f'<span>🪙 本次会话累计消耗：{spent} token</span></div>',
         unsafe_allow_html=True,
     )
+
+if full and "plan" in st.session_state:
+    show_plan(difficulty, question_type, make_api_client, add_usage, render_quiz, queue_clear)
+    st.stop()
 
 with st.container(border=True):
     section_header("2", "放入学习材料", "粘贴一段文字，或上传 .txt / .md / .pdf（PDF 仅支持文字版）")
@@ -536,7 +569,7 @@ with st.container(border=True):
     )
     source = source or "直接粘贴文本"
 
-    apply_pending_clear()
+    action = "预览分析范围" if full else "生成题目"
 
     generate_clicked = False
     text = ""
@@ -554,7 +587,7 @@ with st.container(border=True):
             )
             col1, col2 = st.columns([3, 1])
             generate_clicked = col1.form_submit_button(
-                "生成题目",
+                action,
                 type="primary",
                 use_container_width=True,
             )
@@ -571,7 +604,7 @@ with st.container(border=True):
         )
         if uploaded is not None:
             try:
-                text = read_uploaded(uploaded)
+                text = read_uploaded(uploaded, MAX_DOCUMENT + 1 if full else MAX_CHARS)
             except ReadError as exc:
                 st.error(str(exc))
             if text:
@@ -579,7 +612,7 @@ with st.container(border=True):
 
         col1, col2 = st.columns([3, 1])
         generate_clicked = col1.button(
-            "生成题目",
+            action,
             type="primary",
             disabled=not text.strip(),
             use_container_width=True,
@@ -588,10 +621,10 @@ with st.container(border=True):
             queue_clear()
             st.rerun()
 
-preview = truncate_text(text)
+preview = text.strip() if full else truncate_text(text)
 material_issue = check_material(preview) if preview else None
 
-if text and len(text.strip()) > MAX_CHARS:
+if not full and text and len(text.strip()) > MAX_CHARS:
     st.warning(f"材料较长，只使用前 {MAX_CHARS} 个字符。")
 if generate_clicked and not preview:
     st.warning("还没有粘贴材料，请先在输入框里粘贴内容再生成。")
@@ -600,6 +633,17 @@ if generate_clicked and material_issue:
     st.warning(material_issue)
     generate_clicked = False
     material_issue = None
+
+if full:
+    if generate_clicked:
+        try:
+            st.session_state.plan = Plan(split_material(preview))
+            st.session_state.plan_version = st.session_state.get("plan_version", 0) + 1
+            st.rerun()
+        except ValueError as exc:
+            st.warning(str(exc))
+    st.caption("预览不消耗额度。确认后逐段提取知识点，可编辑清单再生成题目。")
+    st.stop()
 
 if generate_clicked:
     try:

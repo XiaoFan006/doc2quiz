@@ -135,7 +135,8 @@ def truncate_text(text: str, max_chars: int = MAX_CHARS) -> str:
 
 
 def build_prompt(
-    text: str, num_questions: int, difficulty: str, question_type: str = "choice"
+    text: str, num_questions: int, difficulty: str, question_type: str = "choice",
+    *, include_topic_id: bool = False,
 ) -> str:
     """构造出题提示词。严格要求 JSON 输出，并约束答案字段必须合法。"""
     difficulty_desc = DIFFICULTY_LABELS.get(difficulty, DIFFICULTY_LABELS["medium"])
@@ -150,7 +151,8 @@ def build_prompt(
         ]
         schema = SHORT_SCHEMA
     elif question_type == "mixed":
-        task = f"出 {num_questions} 道题，单选题和简答题交替出现、各占一半左右，"
+        task = (f"出 {num_questions} 道题，每题题型严格按目标清单指定，" if include_topic_id else
+                f"出 {num_questions} 道题，单选题和简答题交替出现、各占一半左右，")
         rules = [
             "单选题必须有 4 个选项，有且只有一个正确答案；answer 是正确选项的下标，"
             "必须是 0 到 3 之间的整数，0 表示 A，1 表示 B，2 表示 C，3 表示 D。",
@@ -168,6 +170,9 @@ def build_prompt(
         ]
         schema = CHOICE_SCHEMA
 
+    if include_topic_id:
+        schema = schema.replace('"question":', '"topic_id": 1, "question":')
+        rules.append("每题的 topic_id 和题型以目标清单为准，每个编号只用一次。")
     rules.append("只输出 JSON，不要输出任何解释性文字，不要使用 Markdown 代码块。")
     numbered = "\n".join(f"{n}. {rule}" for n, rule in enumerate(rules, 1))
 
