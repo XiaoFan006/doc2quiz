@@ -32,6 +32,7 @@ from quiz import (
 from reader import ReadError, read_material
 from study_plan import MAX_DOCUMENT, Batch, Plan, split_material
 from plan_ui import show_plan
+from smooth_caret import SMOOTH_CARET_HTML
 
 load_dotenv()
 
@@ -224,6 +225,8 @@ div[data-testid="stAlert"] { border-radius: 12px; }
   .hero-desc { font-size: .88rem; }
   .hero::after { width: 7.6rem; height: 7.6rem; right: .7rem; }
 }
+
+iframe[title="smooth-caret-helper"] { display: none !important; }
 </style>"""
 
 HERO_HTML = """<div class="hero">
@@ -513,6 +516,7 @@ def render_quiz(questions: list[Question], batch: Batch | None = None) -> None:
 
 inject_styles()
 st.markdown(HERO_HTML, unsafe_allow_html=True)
+st.iframe(SMOOTH_CARET_HTML, width=1, height=1, tab_index=-1, alt="smooth-caret-helper")
 
 with st.container(border=True):
     section_header("1", "出题设置", "快速出题适合小测，全覆盖模式按知识点分批练习")
